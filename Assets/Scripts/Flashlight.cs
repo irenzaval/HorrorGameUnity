@@ -13,7 +13,7 @@ public class Flashlight : MonoBehaviour
     void Update()
     {
         // Проверяем нажатие клавиши F
-        if (Input.GetKeyDown(KeyCode.F))
+        if (Input.GetKeyDown(KeyCode.E))
         {
             // Переключаем свет (если был включен - выключится, и наоборот)
             flashlight.enabled = !flashlight.enabled;
