@@ -4,7 +4,7 @@ using UnityEngine;
 public class GameplayUI : MonoBehaviour {
     public static GameplayUI Instance {get;private set;}
     public static bool IsModal=>Instance!=null&&Instance.mode!=Mode.None;
-    enum Mode {None,Inventory,Note,Keypad}
+    enum Mode {None,Inventory,Note,Keypad,FuseBox,Complete}
     Mode mode;
     PlayerInteraction interaction;
     PlayerMovement movement;
@@ -15,6 +15,8 @@ public class GameplayUI : MonoBehaviour {
     bool oldVisible;
     string notice="",digits="",feedback="";
     CodeLock activeLock;
+    FuseBox activeFuseBox;
+    string completionMessage = "";
     NotePickup activeNote;
     readonly List<NotePickup> journal=new List<NotePickup>();
     Vector2 scroll;
@@ -25,6 +27,7 @@ public class GameplayUI : MonoBehaviour {
     }
     public static void Notify(string text){if(Instance==null){Debug.Log(text);return;}Instance.notice=text;Instance.noticeUntil=Time.unscaledTime+3f;}
     void Update(){
+        if(mode==Mode.Complete) return;
         if(Input.GetKeyDown(KeyCode.Escape)&&IsModal){Close();return;}
         if(Input.GetKeyDown(KeyCode.Tab)){if(mode==Mode.None)Open(Mode.Inventory);else if(mode==Mode.Inventory)Close();}
     }
@@ -39,9 +42,18 @@ public class GameplayUI : MonoBehaviour {
     }
     public void ReadNote(NotePickup note){if(note==null)return;if(!journal.Contains(note))journal.Add(note);activeNote=note;Open(Mode.Note);}
     public void OpenLock(CodeLock target){if(target==null||target.IsSolved)return;activeLock=target;digits="";feedback="";Open(Mode.Keypad);}
+    public void OpenFuseBox(FuseBox box)
+    {
+        if(box==null || box.IsPowered || !box.IsConfigured) return;
+        activeFuseBox=box; feedback=""; Open(Mode.FuseBox);
+    }
+    public void CompleteLevel(string message)
+    {
+        completionMessage=message; Open(Mode.Complete);
+    }
     void Close(){
         if(mode==Mode.None)return;
-        mode=Mode.None;activeLock=null;activeNote=null;
+        mode=Mode.None;activeLock=null;activeNote=null;activeFuseBox=null;
         Time.timeScale=oldTimeScale;Cursor.lockState=oldLock;Cursor.visible=oldVisible;
         if(movement!=null)movement.enabled=movementWasEnabled;if(flashlight!=null)flashlight.enabled=flashlightWasEnabled;
     }
@@ -59,8 +71,8 @@ public class GameplayUI : MonoBehaviour {
         }else{
             GUI.Box(new Rect(170,45,620,450),"");
             GUILayout.BeginArea(new Rect(195,65,570,410));
-            if(GUILayout.Button("Закрыть (Esc)",GUILayout.Height(30))){Close();GUILayout.EndArea();GUI.matrix=old;return;}
-            switch(mode){case Mode.Inventory:DrawInventory();break;case Mode.Note:DrawNote();break;case Mode.Keypad:DrawKeypad();break;}
+            if(mode!=Mode.Complete && GUILayout.Button("Закрыть (Esc)",GUILayout.Height(30))){Close();GUILayout.EndArea();GUI.matrix=old;return;}
+            switch(mode){case Mode.Inventory:DrawInventory();break;case Mode.Note:DrawNote();break;case Mode.Keypad:DrawKeypad();break;case Mode.FuseBox:DrawFuseBox();break;case Mode.Complete:DrawComplete();break;}
             GUILayout.EndArea();
         }
         if(Time.unscaledTime<noticeUntil)GUI.Label(new Rect(180,460,600,45),notice,centered);
@@ -87,6 +99,42 @@ public class GameplayUI : MonoBehaviour {
         bool submit=GUILayout.Button("Ввод",GUILayout.Height(44));GUILayout.EndHorizontal();
         if(submit){if(activeLock.TryCode(digits)){Close();Notify("Код принят");return;}digits="";feedback="Неверный код";}
         GUILayout.Label(feedback,centered);
+    }
+    void DrawFuseBox()
+    {
+        if(activeFuseBox==null || !activeFuseBox.IsConfigured){GUILayout.Label("Щиток недоступен",body);return;}
+        GUILayout.Label("Распределительный щиток",title);
+        GUILayout.Label("Установлено: "+activeFuseBox.InstalledCount+"/"+activeFuseBox.slots.Length,body);
+        scroll=GUILayout.BeginScrollView(scroll);
+        for(int i=0;i<activeFuseBox.slots.Length;i++)
+        {
+            var slot=activeFuseBox.slots[i];
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(slot.label,body);
+            bool previous=GUI.enabled;
+            GUI.enabled=previous&&!slot.installed;
+            if(GUILayout.Button(slot.installed?"Установлен":"Вставить",GUILayout.Height(36),GUILayout.Width(160)))
+                feedback=activeFuseBox.TryInstall(i)?"Предохранитель установлен":"Нет нужного предохранителя";
+            GUI.enabled=previous;
+            GUILayout.EndHorizontal();
+        }
+        GUILayout.EndScrollView();
+        bool before=GUI.enabled;GUI.enabled=before&&activeFuseBox.CanPower;
+        bool power=GUILayout.Button("Восстановить питание",GUILayout.Height(45));GUI.enabled=before;
+        if(power&&activeFuseBox.TryPower()){Close();Notify("Электропитание восстановлено");return;}
+        GUILayout.Label(feedback,centered);
+    }
+    void DrawComplete()
+    {
+        GUILayout.Label("Глава завершена",title);
+        GUILayout.Label(completionMessage,body);
+        if(GUILayout.Button("Начать заново",GUILayout.Height(45)))
+        {
+            var scene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if(scene.buildIndex<0){Notify("Добавьте сцену в Build Profiles для перезапуска");return;}
+            Close();
+            UnityEngine.SceneManagement.SceneManager.LoadScene(scene.buildIndex);
+        }
     }
     void Append(string d){if(digits.Length<activeLock.CodeLength)digits+=d;feedback="";}
 }
