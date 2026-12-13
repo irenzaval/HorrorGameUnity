@@ -1,178 +1,305 @@
-//using System.Diagnostics;
-//using System;
+
 using UnityEngine;
 using UnityEngine.AI;
 
+[RequireComponent(typeof(NavMeshAgent))]
 public class EnemyChase : MonoBehaviour
 {
-    [Header("Ссылки")]
+    [Header("References")]
     public Transform player;
+    public Transform eyes;
 
-    [Header("Настройки патруля")]
-    public float patrolRadius = 10f;       // Радиус патрулирования вокруг стартовой точки
-    public float waitTimeAtPoint = 2f;     // Время ожидания на точке патруля (в секундах)
+    [Header("Patrol")]
+    public float patrolRadius = 10f;
+    public float waitTimeAtPoint = 2f;
+    public float patrolSpeed = 1.8f;
 
-    [Header("Настройки зрения и погони")]
-    public float sightRange = 15f;         // Максимальная дистанция, на которой враг замечает игрока
-    public float loseRange = 20f;          // Дистанция, на которой враг теряет игрока (должна быть > sightRange)
-    public LayerMask obstacleMask;         // Слои, которые блокируют обзор (Стены, Двери)
+    [Header("Vision")]
+    public float sightRange = 15f;
+    public float fieldOfView = 120f;
+    public float eyeHeight = 1.5f;
+    public float playerTargetHeight = 1f;
+    public LayerMask obstacleMask;
+
+    [Header("Chase")]
+    public float chaseSpeed = 4.5f;
+
+    [Header("Search")]
+    public float searchTime = 6f;
+    public float searchSpeed = 2.5f;
+    public float searchTurnSpeed = 90f;
 
     private NavMeshAgent agent;
     private Animator animator;
 
-    // Внутренние переменные
     private Vector3 startPosition;
-    private bool isChasing = false;
-    private float waitTimer = 0f;
+    private Vector3 lastKnownPosition;
 
-    // Состояния врага
-    private enum EnemyState { Patrolling, Waiting, Chasing }
-    private EnemyState currentState = EnemyState.Patrolling;
+    private float waitTimer;
+    private float searchTimer;
+    private bool hasWalkingParameter;
+
+    private enum EnemyState
+    {
+        Patrolling,
+        Waiting,
+        Chasing,
+        Searching
+    }
+
+    [SerializeField]
+    private EnemyState currentState;
 
     void Start()
     {
         agent = GetComponent<NavMeshAgent>();
         animator = GetComponent<Animator>();
 
-        // Запоминаем точку, где враг появился (центр патруля)
         startPosition = transform.position;
+
+        if (animator != null)
+        {
+            foreach (var parameter in animator.parameters)
+            {
+                if (parameter.name == "isWalking" &&
+                    parameter.type == AnimatorControllerParameterType.Bool)
+                {
+                    hasWalkingParameter = true;
+                    break;
+                }
+            }
+        }
+
+        if (!agent.isOnNavMesh)
+        {
+            Debug.LogError("Enemy is not on NavMesh.", this);
+            enabled = false;
+            return;
+        }
+
+        if (player == null)
+        {
+            Debug.LogError("Player is not assigned.", this);
+            enabled = false;
+            return;
+        }
+
+        StartPatrol();
     }
 
     void Update()
     {
-        // 1. Проверяем, видим ли мы игрока
+        if (player == null || !agent.isOnNavMesh)
+            return;
+
         bool canSeePlayer = CanSeePlayer();
 
-        // 2. Логика переключения состояний
-        if (canSeePlayer && !isChasing)
+        if (canSeePlayer)
         {
-            // Заметили игрока!
-            isChasing = true;
+            lastKnownPosition = player.position;
+
             currentState = EnemyState.Chasing;
-            Debug.Log("Враг заметил игрока!");
+            agent.speed = chaseSpeed;
+            agent.updateRotation = true;
+            agent.isStopped = false;
+
+            agent.SetDestination(lastKnownPosition);
         }
-        else if (isChasing && !canSeePlayer && Vector3.Distance(transform.position, player.position) > loseRange)
+        else if (currentState == EnemyState.Chasing)
         {
-            // Потеряли игрока из виду и он убежал далеко
-            isChasing = false;
-            currentState = EnemyState.Patrolling;
-            Debug.Log("Враг потерял игрока.");
-            // Возвращаемся к точке старта для дальнейшего патруля
-            startPosition = transform.position;
+            StartSearching();
         }
 
-        // 3. Выполнение действий в зависимости от состояния
         switch (currentState)
         {
-            case EnemyState.Chasing:
-                ChasePlayer();
-                break;
             case EnemyState.Patrolling:
                 Patrol();
                 break;
+
             case EnemyState.Waiting:
                 WaitAtPoint();
                 break;
+
+            case EnemyState.Chasing:
+                break;
+
+            case EnemyState.Searching:
+                Search();
+                break;
         }
 
-        // 4. Управление анимацией
         UpdateAnimation();
     }
 
-    // --- ЛОГИКА ПАТРУЛИРОВАНИЯ ---
+    void StartPatrol()
+    {
+        agent.speed = patrolSpeed;
+        agent.updateRotation = true;
+        agent.isStopped = false;
+
+        for (int i = 0; i < 10; i++)
+        {
+            Vector2 offset =
+                Random.insideUnitCircle * patrolRadius;
+
+            Vector3 point = startPosition +
+                new Vector3(offset.x, 0f, offset.y);
+
+            if (NavMesh.SamplePosition(
+                point, out NavMeshHit hit,
+                2f, agent.areaMask))
+            {
+                NavMeshPath path = new NavMeshPath();
+
+                if (agent.CalculatePath(hit.position, path) &&
+                    path.status == NavMeshPathStatus.PathComplete)
+                {
+                    agent.SetPath(path);
+                    currentState = EnemyState.Patrolling;
+                    return;
+                }
+            }
+        }
+
+        StartWaiting();
+    }
+
     void Patrol()
     {
-        // Если враг достиг точки назначения
-        if (!agent.pathPending && agent.remainingDistance <= agent.stoppingDistance)
-        {
-            currentState = EnemyState.Waiting;
-            waitTimer = waitTimeAtPoint;
-        }
+        if (HasArrived())
+            StartWaiting();
+    }
+
+    void StartWaiting()
+    {
+        currentState = EnemyState.Waiting;
+        waitTimer = waitTimeAtPoint;
+        agent.isStopped = true;
     }
 
     void WaitAtPoint()
     {
         waitTimer -= Time.deltaTime;
+
         if (waitTimer <= 0f)
-        {
-            // Выбираем новую случайную точку в радиусе
-            Vector3 randomDirection = Random.insideUnitSphere * patrolRadius;
-            randomDirection += startPosition;
-
-            NavMeshHit hit;
-            // Проверяем, что точка находится на NavMesh (чтобы враг не пытался идти сквозь стены)
-            if (NavMesh.SamplePosition(randomDirection, out hit, patrolRadius, 1))
-            {
-                agent.SetDestination(hit.position);
-            }
-
-            currentState = EnemyState.Patrolling;
-        }
+            StartPatrol();
     }
 
-    // --- ЛОГИКА ПОГОНИ ---
-    void ChasePlayer()
+    void StartSearching()
     {
-        if (player != null)
+        currentState = EnemyState.Searching;
+        searchTimer = searchTime;
+
+        agent.speed = searchSpeed;
+        agent.updateRotation = true;
+        agent.isStopped = false;
+
+        if (NavMesh.SamplePosition(
+            lastKnownPosition, out NavMeshHit hit,
+            2f, agent.areaMask))
         {
-            agent.SetDestination(player.position);
+            agent.SetDestination(hit.position);
+        }
+        else
+        {
+            agent.ResetPath();
         }
     }
 
-    // --- ПРОВЕРКА ЗРЕНИЯ ---
+    void Search()
+    {
+        if (!HasArrived())
+            return;
+
+        agent.isStopped = true;
+        agent.updateRotation = false;
+
+        transform.Rotate(
+            Vector3.up,
+            searchTurnSpeed * Time.deltaTime
+        );
+
+        searchTimer -= Time.deltaTime;
+
+        if (searchTimer <= 0f)
+            StartPatrol();
+    }
+
     bool CanSeePlayer()
     {
-        if (player == null) return false;
+        Vector3 origin = eyes != null
+            ? eyes.position
+            : transform.position + Vector3.up * eyeHeight;
 
-        // 1. Проверяем дистанцию
-        float distanceToPlayer = Vector3.Distance(transform.position, player.position);
-        if (distanceToPlayer > sightRange)
-        {
-            return false; // Слишком далеко
-        }
+        Vector3 target = player.position +
+            Vector3.up * playerTargetHeight;
 
-        // 2. Проверяем угол обзора (чтобы враг не видел затылком)
-        Vector3 directionToPlayer = (player.position - transform.position).normalized;
-        float angle = Vector3.Angle(transform.forward, directionToPlayer);
-        if (angle > 60f) // Например, угол обзора 120 градусов (60 в каждую сторону)
+        Vector3 direction = target - origin;
+        float distance = direction.magnitude;
+
+        if (distance > sightRange)
+            return false;
+
+        if (distance < 0.001f)
+            return true;
+
+        float angle = Vector3.Angle(
+            transform.forward, direction
+        );
+
+        if (angle > fieldOfView / 2f)
+            return false;
+
+        if (Physics.Raycast(
+            origin,
+            direction.normalized,
+            distance,
+            obstacleMask,
+            QueryTriggerInteraction.Ignore))
         {
             return false;
         }
 
-        // 3. Проверяем препятствия (Raycast)
-        // Если луч долетает до игрока и не врезается в стену - видим
-        if (Physics.Raycast(transform.position + Vector3.up * 1.5f, directionToPlayer, out RaycastHit hit, sightRange, obstacleMask))
-        {
-            // Если попали в игрока (или его дочерние объекты)
-            if (hit.collider.CompareTag("Player") || hit.collider.transform.IsChildOf(player))
-            {
-                return true;
-            }
-            return false; // Попали в стену - не видим
-        }
-
-        // Если луч не попал ни в стену, ни в игрока (например, игрок в другой коллизии), 
-        // но дистанция и угол соблюдены - считаем, что видим (для простоты)
         return true;
     }
 
-    // --- АНИМАЦИЯ ---
+    bool HasArrived()
+    {
+        return !agent.pathPending &&
+            (!agent.hasPath ||
+             agent.pathStatus == NavMeshPathStatus.PathInvalid ||
+             agent.remainingDistance <=
+             agent.stoppingDistance + 0.1f);
+    }
+
     void UpdateAnimation()
     {
-        if (animator != null && agent != null)
+        if (animator != null && hasWalkingParameter)
         {
-            // Если враг движется (скорость больше нуля)
-            if (agent.velocity.magnitude > 0.1f)
-            {
-                animator.SetBool("isWalking", true);
-            }
-            else
-            {
-                animator.SetBool("isWalking", false);
-            }
+            animator.SetBool(
+                "isWalking",
+                agent.velocity.sqrMagnitude > 0.01f
+            );
+        }
+    }
 
-            // Опционально: можно добавить bool "isChasing" для анимации бега/атаки
-            // animator.SetBool("isChasing", isChasing);
+    void OnDrawGizmosSelected()
+    {
+        Gizmos.color = Color.yellow;
+        Gizmos.DrawWireSphere(transform.position, sightRange);
+
+        Gizmos.color = Color.cyan;
+        Gizmos.DrawWireSphere(
+            Application.isPlaying
+                ? startPosition
+                : transform.position,
+            patrolRadius
+        );
+
+        if (Application.isPlaying)
+        {
+            Gizmos.color = Color.red;
+            Gizmos.DrawWireSphere(lastKnownPosition, 0.3f);
         }
     }
 }
