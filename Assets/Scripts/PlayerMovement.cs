@@ -55,8 +55,8 @@ public class PlayerMovement : MonoBehaviour
         controller.Move((move*(IsSprinting ? sprintSpeed : speed) + velocity)*Time.deltaTime);
         if (playerCamera != null && Cursor.lockState == CursorLockMode.Locked)
         {
-            transform.Rotate(Vector3.up * Input.GetAxis("Mouse X") * mouseSensitivity);
-            xRotation = Mathf.Clamp(xRotation - Input.GetAxis("Mouse Y")*mouseSensitivity, -80f, 80f);
+            transform.Rotate(Vector3.up * Input.GetAxis("Mouse X") * mouseSensitivity * GamePreferences.Sensitivity);
+            xRotation = Mathf.Clamp(xRotation - Input.GetAxis("Mouse Y")*mouseSensitivity*GamePreferences.Sensitivity, -80f, 80f);
             playerCamera.localEulerAngles = new Vector3(xRotation,0,0);
         }
     }
