@@ -7,6 +7,13 @@ public class PlayerInteraction : MonoBehaviour {
     void Update() {
         CurrentTarget=null;
         if (playerCamera==null || GameplayUI.IsModal || Cursor.lockState!=CursorLockMode.Locked) return;
+        var movement = GetComponent<PlayerMovement>();
+        if (movement != null && movement.IsHidden)
+        {
+            if (Input.GetKeyDown(interactKey) && !movement.TryLeaveHideSpot())
+                GameplayUI.Notify("Выход заблокирован");
+            return;
+        }
         var hits=Physics.RaycastAll(new Ray(playerCamera.transform.position,playerCamera.transform.forward),interactDistance,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
         System.Array.Sort(hits,(a,b)=>a.distance.CompareTo(b.distance));
         foreach(var hit in hits) {

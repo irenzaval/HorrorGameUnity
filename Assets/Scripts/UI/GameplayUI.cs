@@ -4,7 +4,7 @@ using UnityEngine;
 public class GameplayUI : MonoBehaviour {
     public static GameplayUI Instance {get;private set;}
     public static bool IsModal=>Instance!=null&&Instance.mode!=Mode.None;
-    enum Mode {None,Inventory,Note,Keypad,FuseBox,Complete}
+    enum Mode {None,Inventory,Note,Keypad,FuseBox,Complete,Dead}
     Mode mode;
     PlayerInteraction interaction;
     PlayerMovement movement;
@@ -27,7 +27,7 @@ public class GameplayUI : MonoBehaviour {
     }
     public static void Notify(string text){if(Instance==null){Debug.Log(text);return;}Instance.notice=text;Instance.noticeUntil=Time.unscaledTime+3f;}
     void Update(){
-        if(mode==Mode.Complete) return;
+        if(mode==Mode.Complete || mode==Mode.Dead) return;
         if(Input.GetKeyDown(KeyCode.Escape)&&IsModal){Close();return;}
         if(Input.GetKeyDown(KeyCode.Tab)){if(mode==Mode.None)Open(Mode.Inventory);else if(mode==Mode.Inventory)Close();}
     }
@@ -51,6 +51,11 @@ public class GameplayUI : MonoBehaviour {
     {
         completionMessage=message; Open(Mode.Complete);
     }
+    public void GameOver()
+    {
+        if(mode==Mode.Complete || mode==Mode.Dead) return;
+        Open(Mode.Dead);
+    }
     void Close(){
         if(mode==Mode.None)return;
         mode=Mode.None;activeLock=null;activeNote=null;activeFuseBox=null;
@@ -67,12 +72,22 @@ public class GameplayUI : MonoBehaviour {
             GUI.Label(new Rect(465,255,30,30),"+",centered);
             GUI.Label(new Rect(180,300,600,45),interaction!=null?interaction.GetCurrentPrompt():"",centered);
             if(ObjectiveManager.Instance!=null)GUI.Label(new Rect(20,18,520,70),"Цель: "+ObjectiveManager.Instance.Current,body);
-            GUI.Label(new Rect(20,500,400,32),"Tab — инвентарь",body);
+            GUI.Label(new Rect(20,500,400,32),"Tab — инвентарь | Shift — бег",body);
+            if(movement!=null)
+            {
+                float fraction=Mathf.Clamp01(movement.Stamina/Mathf.Max(1f,movement.maxStamina));
+                GUI.Label(new Rect(20,455,260,25),"Выносливость",body);
+                Color color=GUI.color;
+                GUI.color=new Color(.18f,.18f,.18f,.9f);GUI.DrawTexture(new Rect(20,480,180,9),Texture2D.whiteTexture);
+                GUI.color=new Color(.75f,.78f,.65f,.95f);GUI.DrawTexture(new Rect(20,480,180*fraction,9),Texture2D.whiteTexture);
+                GUI.color=color;
+                if(movement.IsHidden)GUI.Label(new Rect(180,340,600,40),"Вы в укрытии. F — выйти",centered);
+            }
         }else{
             GUI.Box(new Rect(170,45,620,450),"");
             GUILayout.BeginArea(new Rect(195,65,570,410));
-            if(mode!=Mode.Complete && GUILayout.Button("Закрыть (Esc)",GUILayout.Height(30))){Close();GUILayout.EndArea();GUI.matrix=old;return;}
-            switch(mode){case Mode.Inventory:DrawInventory();break;case Mode.Note:DrawNote();break;case Mode.Keypad:DrawKeypad();break;case Mode.FuseBox:DrawFuseBox();break;case Mode.Complete:DrawComplete();break;}
+            if(mode!=Mode.Complete && mode!=Mode.Dead && GUILayout.Button("Закрыть (Esc)",GUILayout.Height(30))){Close();GUILayout.EndArea();GUI.matrix=old;return;}
+            switch(mode){case Mode.Inventory:DrawInventory();break;case Mode.Note:DrawNote();break;case Mode.Keypad:DrawKeypad();break;case Mode.FuseBox:DrawFuseBox();break;case Mode.Complete:DrawComplete();break;case Mode.Dead:DrawDeath();break;}
             GUILayout.EndArea();
         }
         if(Time.unscaledTime<noticeUntil)GUI.Label(new Rect(180,460,600,45),notice,centered);
@@ -129,6 +144,18 @@ public class GameplayUI : MonoBehaviour {
         GUILayout.Label("Глава завершена",title);
         GUILayout.Label(completionMessage,body);
         if(GUILayout.Button("Начать заново",GUILayout.Height(45)))
+        {
+            var scene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if(scene.buildIndex<0){Notify("Добавьте сцену в Build Profiles для перезапуска");return;}
+            Close();
+            UnityEngine.SceneManagement.SceneManager.LoadScene(scene.buildIndex);
+        }
+    }
+    void DrawDeath()
+    {
+        GUILayout.Label("Вас поймали",title);
+        GUILayout.Label("Вы не успели скрыться от существа.",body);
+        if(GUILayout.Button("Попробовать снова",GUILayout.Height(45)))
         {
             var scene=UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             if(scene.buildIndex<0){Notify("Добавьте сцену в Build Profiles для перезапуска");return;}

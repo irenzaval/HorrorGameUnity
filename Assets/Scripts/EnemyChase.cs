@@ -29,6 +29,12 @@ public class EnemyChase : MonoBehaviour
     public float searchSpeed = 2.5f;
     public float searchTurnSpeed = 90f;
 
+    [Header("Survival")]
+    public float hearingRange = 7f;
+    public float catchRange = 1.25f;
+    PlayerMovement playerMovement;
+    HideSpot observedHideSpot;
+    bool sawPlayerLastFrame;
     private NavMeshAgent agent;
     private Animator animator;
 
@@ -84,15 +90,30 @@ public class EnemyChase : MonoBehaviour
             return;
         }
 
+        playerMovement = player.GetComponentInParent<PlayerMovement>();
         StartPatrol();
     }
 
     void Update()
     {
-        if (player == null || !agent.isOnNavMesh)
+        if (player == null || !agent.isOnNavMesh || GameplayUI.IsModal || Time.timeScale <= 0f)
             return;
 
-        bool canSeePlayer = CanSeePlayer();
+        bool hidden = playerMovement != null && playerMovement.IsHidden;
+        if (hidden && sawPlayerLastFrame) observedHideSpot = playerMovement.CurrentHideSpot;
+        if (!hidden) observedHideSpot = null;
+        bool canSeePlayer = !hidden && CanSeePlayer();
+        bool heardPlayer = !hidden && playerMovement != null && playerMovement.IsSprinting &&
+            Vector3.Distance(transform.position, player.position) <= hearingRange;
+        bool observedHidden = hidden && observedHideSpot == playerMovement.CurrentHideSpot;
+        bool close = Vector3.Distance(transform.position, player.position) <= catchRange;
+        if (close && (!hidden || observedHidden) && HasClearLine() && GameplayUI.Instance != null)
+        {
+            agent.isStopped = true;
+            GameplayUI.Instance.GameOver();
+            return;
+        }
+        sawPlayerLastFrame = canSeePlayer;
 
         if (canSeePlayer)
         {
@@ -104,6 +125,17 @@ public class EnemyChase : MonoBehaviour
             agent.isStopped = false;
 
             agent.SetDestination(lastKnownPosition);
+        }
+        else if (heardPlayer || observedHidden)
+        {
+            // Sound leads to an investigation, not continuous vision.
+            Vector3 newTarget = player.position;
+            if (observedHidden) newTarget = observedHideSpot.exitPoint != null ? observedHideSpot.exitPoint.position : player.position;
+            if (currentState != EnemyState.Searching || (newTarget-lastKnownPosition).sqrMagnitude > 1f)
+            {
+                lastKnownPosition = newTarget;
+                StartSearching();
+            }
         }
         else if (currentState == EnemyState.Chasing)
         {
@@ -209,7 +241,11 @@ public class EnemyChase : MonoBehaviour
     void Search()
     {
         if (!HasArrived())
+        {
+            searchTimer -= Time.deltaTime;
+            if (searchTimer <= -10f) { observedHideSpot = null; StartPatrol(); }
             return;
+        }
 
         agent.isStopped = true;
         agent.updateRotation = false;
@@ -222,7 +258,10 @@ public class EnemyChase : MonoBehaviour
         searchTimer -= Time.deltaTime;
 
         if (searchTimer <= 0f)
+        {
+            observedHideSpot = null;
             StartPatrol();
+        }
     }
 
     bool CanSeePlayer()
@@ -261,6 +300,13 @@ public class EnemyChase : MonoBehaviour
         }
 
         return true;
+    }
+
+    bool HasClearLine()
+    {
+        Vector3 origin = eyes != null ? eyes.position : transform.position + Vector3.up * eyeHeight;
+        Vector3 delta = player.position + Vector3.up * playerTargetHeight - origin;
+        return delta.sqrMagnitude < .000001f || !Physics.Raycast(origin, delta.normalized, delta.magnitude, obstacleMask, QueryTriggerInteraction.Ignore);
     }
 
     bool HasArrived()
