@@ -31,5 +31,24 @@ public class DoorController : MonoBehaviour, IInteractable {
         isOpen=!isOpen; isAnimating=true;
     }
     public string GetInteractionPrompt() => isLocked ? (HasKey() ? "Отпереть дверь" : "Дверь заперта") : (isOpen ? "Закрыть дверь" : "Открыть дверь");
+    // Optional scare: never lock a door or start closing with the player nearby.
+    public bool TryScareClose()
+    {
+        if (!isOpen || isLocked || isAnimating) return false;
+        var inventory = InventoryManager.Instance;
+        if (inventory == null) return false;
+        var player = inventory.GetComponent<PlayerMovement>();
+        if (player == null) return false;
+        // Conservative bound covering the entire swing radius from the hinge.
+        float swingRadius = 0f;
+        foreach (var collider in GetComponentsInChildren<Collider>())
+        {
+            if (!collider.enabled || collider.isTrigger) continue;
+            Bounds bounds = collider.bounds;
+            swingRadius = Mathf.Max(swingRadius, Vector3.Distance(transform.position,bounds.center)+bounds.extents.magnitude);
+        }
+        if (Vector3.Distance(player.transform.position,transform.position) <= swingRadius+1.5f) return false;
+        isOpen=false; isAnimating=true; return true;
+    }
     public void Unlock() { isLocked=false; }
 }
