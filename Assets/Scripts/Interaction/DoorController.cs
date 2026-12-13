@@ -1,81 +1,35 @@
-
 using UnityEngine;
-
-public class DoorController : MonoBehaviour, IInteractable
-{
+public class DoorController : MonoBehaviour, IInteractable {
     [Header("Door Settings")]
     public float openAngle = 90f;
     public float speed = 3f;
-    public bool isOpen = false;
-    public bool isLocked = false;
-
-    private Quaternion closedRotation;
-    private Quaternion openRotation;
-    private bool isAnimating;
-
-    void Start()
-    {
+    public bool isOpen, isLocked;
+    [Header("Key Settings")]
+    public ItemData requiredKey;
+    public bool consumeKey;
+    Quaternion closedRotation, openRotation;
+    bool isAnimating;
+    void Start() {
         closedRotation = transform.localRotation;
-
-        openRotation = closedRotation *
-            Quaternion.Euler(0f, openAngle, 0f);
-
-        transform.localRotation = isOpen
-            ? openRotation
-            : closedRotation;
+        openRotation = closedRotation * Quaternion.Euler(0f, openAngle, 0f);
+        transform.localRotation = isOpen ? openRotation : closedRotation;
     }
-
-    void Update()
-    {
-        if (!isAnimating)
-            return;
-
-        Quaternion targetRotation = isOpen
-            ? openRotation
-            : closedRotation;
-
-        transform.localRotation = Quaternion.Slerp(
-            transform.localRotation,
-            targetRotation,
-            Time.deltaTime * speed
-        );
-
-        if (Quaternion.Angle(
-            transform.localRotation,
-            targetRotation) < 0.5f)
-        {
-            transform.localRotation = targetRotation;
-            isAnimating = false;
+    void Update() {
+        if (!isAnimating) return;
+        Quaternion target = isOpen ? openRotation : closedRotation;
+        transform.localRotation = Quaternion.Slerp(transform.localRotation,target,Time.deltaTime*speed);
+        if (Quaternion.Angle(transform.localRotation,target)<0.5f) { transform.localRotation=target; isAnimating=false; }
+    }
+    bool HasKey() => requiredKey != null && InventoryManager.Instance != null && InventoryManager.Instance.HasItem(requiredKey.itemID);
+    public void Interact() {
+        if (isAnimating) return;
+        if (isLocked) {
+            if (!HasKey()) { GameplayUI.Notify(requiredKey == null ? "–î–≤–µ—Ä—å –∑–∞–ø–µ—Ä—Ç–∞" : "–ù—É–∂–µ–Ω –ø—Ä–µ–¥–º–µ—Ç: " + requiredKey.itemName); return; }
+            if (consumeKey && !InventoryManager.Instance.RemoveItem(requiredKey.itemID)) return;
+            Unlock(); GameplayUI.Notify("–î–≤–µ—Ä—å –æ—Ç–ø–µ—Ä—Ç–∞");
         }
+        isOpen=!isOpen; isAnimating=true;
     }
-
-    public void Interact()
-    {
-        if (isLocked)
-        {
-            Debug.Log("ƒ‚Â¸ Á‡ÔÂÚ‡");
-            return;
-        }
-
-        if (isAnimating)
-            return;
-
-        isOpen = !isOpen;
-        isAnimating = true;
-    }
-
-    public string GetInteractionPrompt()
-    {
-        if (isLocked)
-            return "ƒ‚Â¸ Á‡ÔÂÚ‡";
-
-        return isOpen
-            ? "[F] «‡Í˚Ú¸ ‰‚Â¸"
-            : "[F] ŒÚÍ˚Ú¸ ‰‚Â¸";
-    }
-
-    public void Unlock()
-    {
-        isLocked = false;
-    }
+    public string GetInteractionPrompt() => isLocked ? (HasKey() ? "–û—Ç–ø–µ—Ä–µ—Ç—å –¥–≤–µ—Ä—å" : "–î–≤–µ—Ä—å –∑–∞–ø–µ—Ä—Ç–∞") : (isOpen ? "–ó–∞–∫—Ä—ã—Ç—å –¥–≤–µ—Ä—å" : "–û—Ç–∫—Ä—ã—Ç—å –¥–≤–µ—Ä—å");
+    public void Unlock() { isLocked=false; }
 }
