@@ -11,6 +11,27 @@ public class InventoryManager : MonoBehaviour {
         items.Add(item); GameplayUI.Notify("Получен предмет: " + item.itemName); return true;
     }
     public bool HasItem(string id) => !string.IsNullOrWhiteSpace(id) && items.Exists(x => x != null && x.itemID == id);
+    public int CountItem(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return 0;
+        return items.FindAll(x => x != null && x.itemID == id).Count;
+    }
+    public bool CanCombine(ItemRecipe recipe)
+    {
+        if (recipe == null || !recipe.IsConfigured) return false;
+        string a=recipe.first.itemID,b=recipe.second.itemID;
+        return a==b ? CountItem(a)>=2 : HasItem(a)&&HasItem(b);
+    }
+    public bool TryCombine(ItemRecipe recipe)
+    {
+        if (!CanCombine(recipe)) return false;
+        // No callbacks between the two removals and result insertion.
+        RemoveItem(recipe.first.itemID);
+        RemoveItem(recipe.second.itemID);
+        items.Add(recipe.result);
+        GameplayUI.Notify("Получен предмет: "+recipe.result.itemName);
+        return true;
+    }
     public bool RemoveItem(string id) {
         if (string.IsNullOrWhiteSpace(id)) return false;
         int i = items.FindIndex(x => x != null && x.itemID == id);

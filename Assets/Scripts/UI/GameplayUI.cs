@@ -4,7 +4,7 @@ using UnityEngine;
 public class GameplayUI : MonoBehaviour {
     public static GameplayUI Instance {get;private set;}
     public static bool IsModal=>Instance!=null&&Instance.mode!=Mode.None;
-    enum Mode {None,Inventory,Note,Keypad,FuseBox,Complete,Dead}
+    enum Mode {None,Inventory,Note,Keypad,FuseBox,Complete,Dead,Pattern,Assembly}
     Mode mode;
     PlayerInteraction interaction;
     PlayerMovement movement;
@@ -15,6 +15,8 @@ public class GameplayUI : MonoBehaviour {
     bool oldVisible;
     string notice="",digits="",feedback="";
     CodeLock activeLock;
+    PatternPuzzle activePattern;
+    AssemblyStation activeAssembly;
     FuseBox activeFuseBox;
     string completionMessage = "";
     NotePickup activeNote;
@@ -47,6 +49,16 @@ public class GameplayUI : MonoBehaviour {
         if(box==null || box.IsPowered || !box.IsConfigured) return;
         activeFuseBox=box; feedback=""; Open(Mode.FuseBox);
     }
+    public void OpenPattern(PatternPuzzle puzzle)
+    {
+        if(puzzle==null||puzzle.IsSolved||!puzzle.IsConfigured)return;
+        activePattern=puzzle;feedback="";Open(Mode.Pattern);
+    }
+    public void OpenAssembly(AssemblyStation station)
+    {
+        if(station==null||station.IsAssembled||!station.IsConfigured)return;
+        activeAssembly=station;feedback="";Open(Mode.Assembly);
+    }
     public void CompleteLevel(string message)
     {
         completionMessage=message; Open(Mode.Complete);
@@ -58,7 +70,7 @@ public class GameplayUI : MonoBehaviour {
     }
     void Close(){
         if(mode==Mode.None)return;
-        mode=Mode.None;activeLock=null;activeNote=null;activeFuseBox=null;
+        mode=Mode.None;activeLock=null;activeNote=null;activeFuseBox=null;activePattern=null;activeAssembly=null;
         Time.timeScale=oldTimeScale;Cursor.lockState=oldLock;Cursor.visible=oldVisible;
         if(movement!=null)movement.enabled=movementWasEnabled;if(flashlight!=null)flashlight.enabled=flashlightWasEnabled;
     }
@@ -87,7 +99,7 @@ public class GameplayUI : MonoBehaviour {
             GUI.Box(new Rect(170,45,620,450),"");
             GUILayout.BeginArea(new Rect(195,65,570,410));
             if(mode!=Mode.Complete && mode!=Mode.Dead && GUILayout.Button("Закрыть (Esc)",GUILayout.Height(30))){Close();GUILayout.EndArea();GUI.matrix=old;return;}
-            switch(mode){case Mode.Inventory:DrawInventory();break;case Mode.Note:DrawNote();break;case Mode.Keypad:DrawKeypad();break;case Mode.FuseBox:DrawFuseBox();break;case Mode.Complete:DrawComplete();break;case Mode.Dead:DrawDeath();break;}
+            switch(mode){case Mode.Inventory:DrawInventory();break;case Mode.Note:DrawNote();break;case Mode.Keypad:DrawKeypad();break;case Mode.FuseBox:DrawFuseBox();break;case Mode.Complete:DrawComplete();break;case Mode.Dead:DrawDeath();break;case Mode.Pattern:DrawPattern();break;case Mode.Assembly:DrawAssembly();break;}
             GUILayout.EndArea();
         }
         if(Time.unscaledTime<noticeUntil)GUI.Label(new Rect(180,460,600,45),notice,centered);
@@ -162,6 +174,52 @@ public class GameplayUI : MonoBehaviour {
             Close();
             UnityEngine.SceneManagement.SceneManager.LoadScene(scene.buildIndex);
         }
+    }
+    void DrawPattern()
+    {
+        if(activePattern==null||!activePattern.IsConfigured){GUILayout.Label("Панель недоступна",body);return;}
+        GUILayout.Label(activePattern.puzzleTitle,title);
+        GUILayout.Label(activePattern.Count+"/"+activePattern.RequiredCount,centered);
+        GUILayout.Label(activePattern.Count==0?"—":activePattern.CurrentAttempt,centered);
+        for(int i=0;i<activePattern.choices.Length;i+=2)
+        {
+            GUILayout.BeginHorizontal();
+            for(int j=i;j<Mathf.Min(i+2,activePattern.choices.Length);j++)
+            {
+                bool was=GUI.enabled;GUI.enabled=was&&activePattern.Count<activePattern.RequiredCount;
+                if(GUILayout.Button(activePattern.choices[j],GUILayout.Height(32))){activePattern.Select(j);feedback="";}
+                GUI.enabled=was;
+            }
+            GUILayout.EndHorizontal();
+        }
+        if(GUILayout.Button("Сброс",GUILayout.Height(30))){activePattern.ResetAttempt();feedback="";}
+        bool previous=GUI.enabled;GUI.enabled=previous&&activePattern.Count==activePattern.RequiredCount;
+        bool submit=GUILayout.Button("Проверить",GUILayout.Height(36));GUI.enabled=previous;
+        if(submit)
+        {
+            if(activePattern.Submit()){Close();Notify("Головоломка решена");return;}
+            feedback="Неверная последовательность";
+        }
+        GUILayout.Label(feedback,centered);
+    }
+    void DrawAssembly()
+    {
+        if(activeAssembly==null||!activeAssembly.IsConfigured){GUILayout.Label("Верстак недоступен",body);return;}
+        GUILayout.Label(activeAssembly.stationName,title);
+        var recipe=activeAssembly.recipe;
+        var inventory=InventoryManager.Instance;
+        if(recipe.first.itemID==recipe.second.itemID)
+            GUILayout.Label(recipe.first.itemName+" — "+(inventory==null?0:inventory.CountItem(recipe.first.itemID))+"/2",body);
+        else
+        {
+            GUILayout.Label(recipe.first.itemName+" — "+(inventory!=null&&inventory.HasItem(recipe.first.itemID)?"есть":"нет"),body);
+            GUILayout.Label(recipe.second.itemName+" — "+(inventory!=null&&inventory.HasItem(recipe.second.itemID)?"есть":"нет"),body);
+        }
+        GUILayout.Label("Результат: "+recipe.result.itemName,title);
+        bool previous=GUI.enabled;GUI.enabled=previous&&activeAssembly.CanAssemble;
+        bool submit=GUILayout.Button("Соединить предметы",GUILayout.Height(45));GUI.enabled=previous;
+        if(submit&&activeAssembly.Assemble()){Close();Notify("Предмет собран: "+recipe.result.itemName);return;}
+        GUILayout.Label(activeAssembly.CanAssemble?"Все компоненты найдены":"Найдите необходимые компоненты",centered);
     }
     void Append(string d){if(digits.Length<activeLock.CodeLength)digits+=d;feedback="";}
 }
