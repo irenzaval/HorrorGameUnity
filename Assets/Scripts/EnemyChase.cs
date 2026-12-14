@@ -1,4 +1,3 @@
-
 using UnityEngine;
 using UnityEngine.AI;
 
@@ -32,320 +31,265 @@ public class EnemyChase : MonoBehaviour
     [Header("Survival")]
     public float hearingRange = 7f;
     public float catchRange = 1.25f;
+
+    [Header("Closed door and return")]
+    [Min(.1f)] public float doorWaitTime = 5f;
+    [Min(.1f)] public float returnSpeed = 2f;
+    [Min(0f)] public float homeWaitTime = 2f;
+
     PlayerMovement playerMovement;
+    CharacterController playerController;
     HideSpot observedHideSpot;
     bool sawPlayerLastFrame;
-    private NavMeshAgent agent;
-    private Animator animator;
-
-    private Vector3 startPosition;
-    private Vector3 lastKnownPosition;
-
-    private float waitTimer;
-    private float searchTimer;
-    private bool hasWalkingParameter;
-
-    private enum EnemyState
-    {
-        Patrolling,
-        Waiting,
-        Chasing,
-        Searching
-    }
-
-    [SerializeField]
-    private EnemyState currentState;
+    NavMeshAgent agent;
+    Animator animator;
+    Vector3 startPosition, lastKnownPosition;
+    Quaternion startRotation;
+    float waitTimer, searchTimer, returnRetry;
+    bool hasWalkingParameter, returningHasPath;
+    enum EnemyState { Patrolling, Waiting, Chasing, Searching, WaitingAtDoor, Returning }
+    [SerializeField] EnemyState currentState;
 
     void Start()
     {
         agent = GetComponent<NavMeshAgent>();
         animator = GetComponent<Animator>();
-
-        startPosition = transform.position;
-
         if (animator != null)
-        {
             foreach (var parameter in animator.parameters)
-            {
-                if (parameter.name == "isWalking" &&
-                    parameter.type == AnimatorControllerParameterType.Bool)
-                {
-                    hasWalkingParameter = true;
-                    break;
-                }
-            }
-        }
-
-        if (!agent.isOnNavMesh)
+                if (parameter.name == "isWalking" && parameter.type == AnimatorControllerParameterType.Bool)
+                { hasWalkingParameter = true; break; }
+        if (!agent.isOnNavMesh || player == null)
         {
-            Debug.LogError("Enemy is not on NavMesh.", this);
-            enabled = false;
-            return;
+            Debug.LogError("Enemy requires a valid NavMesh and assigned Player.", this);
+            enabled = false; return;
         }
-
-        if (player == null)
-        {
-            Debug.LogError("Player is not assigned.", this);
-            enabled = false;
-            return;
-        }
-
+        startPosition = agent.nextPosition;
+        startRotation = transform.rotation;
         playerMovement = player.GetComponentInParent<PlayerMovement>();
+        playerController = player.GetComponentInParent<CharacterController>();
+        // Allow approach within catch range even if an old scene has a 2 m stopping distance.
+        agent.stoppingDistance = Mathf.Min(agent.stoppingDistance, Mathf.Max(.05f, catchRange * .55f));
         StartPatrol();
     }
 
     void Update()
     {
-        if (player == null || !agent.isOnNavMesh || GameplayUI.IsModal || Time.timeScale <= 0f)
-            return;
+        if (player == null || !agent.isOnNavMesh || GameplayUI.IsModal || Time.timeScale <= 0f) return;
 
         bool hidden = playerMovement != null && playerMovement.IsHidden;
         if (hidden && sawPlayerLastFrame) observedHideSpot = playerMovement.CurrentHideSpot;
         if (!hidden) observedHideSpot = null;
-        bool canSeePlayer = !hidden && CanSeePlayer();
-        bool heardPlayer = !hidden && playerMovement != null && playerMovement.IsSprinting &&
-            Vector3.Distance(transform.position, player.position) <= hearingRange;
-        bool observedHidden = hidden && observedHideSpot == playerMovement.CurrentHideSpot;
-        bool close = Vector3.Distance(transform.position, player.position) <= catchRange;
-        if (close && (!hidden || observedHidden) && HasClearLine() && GameplayUI.Instance != null)
+        bool observedHidden = hidden && observedHideSpot != null && observedHideSpot == playerMovement.CurrentHideSpot;
+        Vector3 origin = eyes != null ? eyes.position : transform.position + Vector3.up * eyeHeight;
+        Vector3 target = player.position + Vector3.up * playerTargetHeight;
+        if (playerController != null)
         {
-            agent.isStopped = true;
+            // Keep the visibility ray inside the actual player capsule, below the head.
+            Bounds bounds = playerController.bounds;
+            target.y = Mathf.Clamp(target.y, bounds.min.y + bounds.size.y*.25f, bounds.max.y - bounds.size.y*.25f);
+        }
+        Vector3 direction = target - origin;
+        float range = direction.magnitude;
+        bool clear = TraceClear(origin, direction, out DoorController blockingDoor);
+        bool canSee = !hidden && clear && range <= sightRange &&
+            (range < .001f || Vector3.Angle(transform.forward,direction) <= fieldOfView*.5f);
+        float distance = Vector3.Distance(transform.position, player.position);
+        // Deliberately do not hear running through solid walls or closed doors.
+        bool heard = !hidden && clear && playerMovement != null && playerMovement.IsSprinting && distance <= hearingRange;
+        if (distance <= catchRange && clear && (!hidden || observedHidden) && GameplayUI.Instance != null)
+        {
+            StopAgent();
             GameplayUI.Instance.GameOver();
+            UpdateAnimation();
             return;
         }
-        sawPlayerLastFrame = canSeePlayer;
+        sawPlayerLastFrame = canSee;
 
-        if (canSeePlayer)
+        if (canSee)
         {
             lastKnownPosition = player.position;
-
             currentState = EnemyState.Chasing;
             agent.speed = chaseSpeed;
             agent.updateRotation = true;
             agent.isStopped = false;
-
             agent.SetDestination(lastKnownPosition);
         }
-        else if (heardPlayer || observedHidden)
+        else if (currentState == EnemyState.WaitingAtDoor)
         {
-            // Sound leads to an investigation, not continuous vision.
-            Vector3 newTarget = player.position;
-            if (observedHidden) newTarget = observedHideSpot.exitPoint != null ? observedHideSpot.exitPoint.position : player.position;
-            if (currentState != EnemyState.Searching || (newTarget-lastKnownPosition).sqrMagnitude > 1f)
+            // A closed door breaks pursuit; wait once, never refresh the timer from sound.
+            waitTimer -= Time.deltaTime;
+            if (waitTimer <= 0f) StartReturning();
+        }
+        else if (blockingDoor != null &&
+            (currentState == EnemyState.Chasing || currentState == EnemyState.Searching))
+        {
+            StartDoorWait();
+        }
+        else if (heard || (observedHidden && clear))
+        {
+            Vector3 point = observedHidden && observedHideSpot.exitPoint != null ?
+                observedHideSpot.exitPoint.position : player.position;
+            if (currentState != EnemyState.Searching || (point-lastKnownPosition).sqrMagnitude > 1f)
             {
-                lastKnownPosition = newTarget;
+                lastKnownPosition = point;
                 StartSearching();
             }
         }
-        else if (currentState == EnemyState.Chasing)
-        {
-            StartSearching();
-        }
+        else if (currentState == EnemyState.Chasing) StartSearching();
 
         switch (currentState)
         {
             case EnemyState.Patrolling:
-                Patrol();
+                if (HasArrived()) StartWaiting(waitTimeAtPoint);
                 break;
-
             case EnemyState.Waiting:
-                WaitAtPoint();
+                waitTimer -= Time.deltaTime;
+                if (waitTimer <= 0f) StartPatrol();
                 break;
-
-            case EnemyState.Chasing:
-                break;
-
             case EnemyState.Searching:
                 Search();
                 break;
+            case EnemyState.Returning:
+                ReturnHome();
+                break;
         }
-
         UpdateAnimation();
+    }
+
+    bool TraceClear(Vector3 origin, Vector3 direction, out DoorController blockingDoor)
+    {
+        blockingDoor = null;
+        float distance = direction.magnitude;
+        if (distance < .001f) return true;
+        var hits = Physics.RaycastAll(origin,direction/distance,distance,
+            Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
+        float nearest = float.PositiveInfinity;
+        bool blocked = false;
+        foreach (var hit in hits)
+        {
+            var tr = hit.collider.transform;
+            if (tr.IsChildOf(transform) || tr.IsChildOf(player) ||
+                (playerMovement != null && tr.IsChildOf(playerMovement.transform))) continue;
+            var door = hit.collider.GetComponentInParent<DoorController>();
+            bool closedDoor = door != null && !door.isOpen;
+            bool obstacle = (obstacleMask.value & (1 << hit.collider.gameObject.layer)) != 0;
+            if ((!closedDoor && !obstacle) || hit.distance >= nearest) continue;
+            nearest = hit.distance;
+            blocked = true;
+            blockingDoor = closedDoor ? door : null;
+        }
+        return !blocked;
+    }
+
+    void StopAgent()
+    {
+        agent.isStopped = true;
+        agent.ResetPath();
+    }
+
+    void StartDoorWait()
+    {
+        currentState = EnemyState.WaitingAtDoor;
+        waitTimer = Mathf.Max(.1f,doorWaitTime);
+        observedHideSpot = null;
+        StopAgent();
+    }
+
+    bool TryPath(Vector3 point, float sampleRadius)
+    {
+        if (!NavMesh.SamplePosition(point,out NavMeshHit hit,sampleRadius,agent.areaMask)) return false;
+        var path = new NavMeshPath();
+        if (!agent.CalculatePath(hit.position,path) || path.status != NavMeshPathStatus.PathComplete) return false;
+        agent.updateRotation = true;
+        agent.isStopped = false;
+        if (agent.SetPath(path)) return true;
+        StopAgent();
+        return false;
     }
 
     void StartPatrol()
     {
         agent.speed = patrolSpeed;
-        agent.updateRotation = true;
-        agent.isStopped = false;
-
-        for (int i = 0; i < 10; i++)
+        for (int i=0;i<10;i++)
         {
-            Vector2 offset =
-                Random.insideUnitCircle * patrolRadius;
-
-            Vector3 point = startPosition +
-                new Vector3(offset.x, 0f, offset.y);
-
-            if (NavMesh.SamplePosition(
-                point, out NavMeshHit hit,
-                2f, agent.areaMask))
-            {
-                NavMeshPath path = new NavMeshPath();
-
-                if (agent.CalculatePath(hit.position, path) &&
-                    path.status == NavMeshPathStatus.PathComplete)
-                {
-                    agent.SetPath(path);
-                    currentState = EnemyState.Patrolling;
-                    return;
-                }
-            }
+            Vector2 offset = Random.insideUnitCircle * patrolRadius;
+            if (TryPath(startPosition+new Vector3(offset.x,0f,offset.y),2f))
+            { currentState=EnemyState.Patrolling; return; }
         }
-
-        StartWaiting();
+        StartWaiting(waitTimeAtPoint);
     }
 
-    void Patrol()
-    {
-        if (HasArrived())
-            StartWaiting();
-    }
-
-    void StartWaiting()
+    void StartWaiting(float seconds)
     {
         currentState = EnemyState.Waiting;
-        waitTimer = waitTimeAtPoint;
-        agent.isStopped = true;
-    }
-
-    void WaitAtPoint()
-    {
-        waitTimer -= Time.deltaTime;
-
-        if (waitTimer <= 0f)
-            StartPatrol();
+        waitTimer = Mathf.Max(0f,seconds);
+        StopAgent();
     }
 
     void StartSearching()
     {
         currentState = EnemyState.Searching;
-        searchTimer = searchTime;
-
+        searchTimer = Mathf.Max(.1f,searchTime);
         agent.speed = searchSpeed;
-        agent.updateRotation = true;
-        agent.isStopped = false;
-
-        if (NavMesh.SamplePosition(
-            lastKnownPosition, out NavMeshHit hit,
-            2f, agent.areaMask))
-        {
-            agent.SetDestination(hit.position);
-        }
-        else
-        {
-            agent.ResetPath();
-        }
+        if (!TryPath(lastKnownPosition,2f)) StopAgent();
     }
 
     void Search()
     {
-        if (!HasArrived())
+        // Count from loss of contact, not from arrival at an unreachable destination.
+        searchTimer -= Time.deltaTime;
+        if (searchTimer <= 0f) { StartReturning(); return; }
+        if (!HasArrived()) return;
+        StopAgent();
+        agent.updateRotation = false;
+        transform.Rotate(Vector3.up,searchTurnSpeed*Time.deltaTime);
+    }
+
+    void StartReturning()
+    {
+        currentState = EnemyState.Returning;
+        observedHideSpot = null;
+        sawPlayerLastFrame = false;
+        agent.speed = returnSpeed;
+        returningHasPath = TryPath(startPosition,.5f);
+        if (!returningHasPath) StopAgent();
+        returnRetry = 1f;
+    }
+
+    void ReturnHome()
+    {
+        if (Vector3.Distance(agent.nextPosition,startPosition) <= Mathf.Max(.25f,agent.stoppingDistance+.15f))
         {
-            searchTimer -= Time.deltaTime;
-            if (searchTimer <= -10f) { observedHideSpot = null; StartPatrol(); }
+            StopAgent();
+            transform.rotation = startRotation;
+            StartWaiting(homeWaitTime);
             return;
         }
-
-        agent.isStopped = true;
-        agent.updateRotation = false;
-
-        transform.Rotate(
-            Vector3.up,
-            searchTurnSpeed * Time.deltaTime
-        );
-
-        searchTimer -= Time.deltaTime;
-
-        if (searchTimer <= 0f)
-        {
-            observedHideSpot = null;
-            StartPatrol();
-        }
-    }
-
-    bool CanSeePlayer()
-    {
-        Vector3 origin = eyes != null
-            ? eyes.position
-            : transform.position + Vector3.up * eyeHeight;
-
-        Vector3 target = player.position +
-            Vector3.up * playerTargetHeight;
-
-        Vector3 direction = target - origin;
-        float distance = direction.magnitude;
-
-        if (distance > sightRange)
-            return false;
-
-        if (distance < 0.001f)
-            return true;
-
-        float angle = Vector3.Angle(
-            transform.forward, direction
-        );
-
-        if (angle > fieldOfView / 2f)
-            return false;
-
-        if (Physics.Raycast(
-            origin,
-            direction.normalized,
-            distance,
-            obstacleMask,
-            QueryTriggerInteraction.Ignore))
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    bool HasClearLine()
-    {
-        Vector3 origin = eyes != null ? eyes.position : transform.position + Vector3.up * eyeHeight;
-        Vector3 delta = player.position + Vector3.up * playerTargetHeight - origin;
-        return delta.sqrMagnitude < .000001f || !Physics.Raycast(origin, delta.normalized, delta.magnitude, obstacleMask, QueryTriggerInteraction.Ignore);
+        if (returningHasPath && !HasArrived() && agent.pathStatus==NavMeshPathStatus.PathComplete) return;
+        returnRetry -= Time.deltaTime;
+        if (returnRetry > 0f) return;
+        returnRetry = 1f;
+        returningHasPath = TryPath(startPosition,.5f);
+        if (!returningHasPath) StopAgent(); // Never teleport or walk through an inaccessible door.
     }
 
     bool HasArrived()
     {
         return !agent.pathPending &&
-            (!agent.hasPath ||
-             agent.pathStatus == NavMeshPathStatus.PathInvalid ||
-             agent.remainingDistance <=
-             agent.stoppingDistance + 0.1f);
+            (!agent.hasPath || agent.pathStatus == NavMeshPathStatus.PathInvalid ||
+             agent.remainingDistance <= agent.stoppingDistance+.1f);
     }
 
     void UpdateAnimation()
     {
         if (animator != null && hasWalkingParameter)
-        {
-            animator.SetBool(
-                "isWalking",
-                agent.velocity.sqrMagnitude > 0.01f
-            );
-        }
+            animator.SetBool("isWalking",!agent.isStopped && agent.velocity.sqrMagnitude>.01f);
     }
 
     void OnDrawGizmosSelected()
     {
-        Gizmos.color = Color.yellow;
-        Gizmos.DrawWireSphere(transform.position, sightRange);
-
-        Gizmos.color = Color.cyan;
-        Gizmos.DrawWireSphere(
-            Application.isPlaying
-                ? startPosition
-                : transform.position,
-            patrolRadius
-        );
-
-        if (Application.isPlaying)
-        {
-            Gizmos.color = Color.red;
-            Gizmos.DrawWireSphere(lastKnownPosition, 0.3f);
-        }
+        Gizmos.color=Color.yellow; Gizmos.DrawWireSphere(transform.position,sightRange);
+        Gizmos.color=Color.cyan; Gizmos.DrawWireSphere(Application.isPlaying?startPosition:transform.position,patrolRadius);
+        if(Application.isPlaying){Gizmos.color=Color.red;Gizmos.DrawWireSphere(lastKnownPosition,.3f);}
     }
 }
